@@ -13,80 +13,169 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebSettings;
-import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
     private static final int REQUEST_MEDIA = 41;
     private static final int REQUEST_FILE = 42;
+    private static final String HOME = "https://chatspace-cij7.hatchable.site";
+    private static final String CHATSPACE_HOST = "chatspace-cij7.hatchable.site";
+
     private WebView webView;
     private PermissionRequest pendingPermission;
     private ValueCallback<Uri[]> fileCallback;
-    private final String HOME = "https://chatspace-cij7.hatchable.site";
+    private final List<String> pendingAndroidPermissions = new ArrayList<>();
 
-    @Override public void onCreate(Bundle state) {
+    @Override
+    public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(android.graphics.Color.rgb(17,17,27));
-        getWindow().setNavigationBarColor(android.graphics.Color.rgb(17,17,27));
+        getWindow().setStatusBarColor(android.graphics.Color.rgb(17, 17, 27));
+        getWindow().setNavigationBarColor(android.graphics.Color.rgb(17, 17, 27));
+
         webView = new WebView(this);
         setContentView(webView);
-        WebSettings s = webView.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+
         webView.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri u = request.getUrl();
-                if ("https".equals(u.getScheme()) && "chatspace-cij7.hatchable.site".equals(u.getHost())) return false;
-                startActivity(new Intent(Intent.ACTION_VIEW, u));
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if ("https".equalsIgnoreCase(uri.getScheme())
+                        && CHATSPACE_HOST.equalsIgnoreCase(uri.getHost())) {
+                    return false;
+                }
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 return true;
             }
         });
+
         webView.setWebChromeClient(new WebChromeClient() {
-            @Override public void onPermissionRequest(PermissionRequest request) {
-                pendingPermission = request;
-                requestMediaPermissions();
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> handleWebPermissionRequest(request));
             }
-            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (fileCallback != null) fileCallback.onReceiveValue(null);
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingPermission == request) {
+                    pendingPermission = null;
+                    pendingAndroidPermissions.clear();
+                }
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (fileCallback != null) {
+                    fileCallback.onReceiveValue(null);
+                }
                 fileCallback = callback;
-                Intent i = params.createIntent();
-                try { startActivityForResult(i, REQUEST_FILE); }
-                catch (Exception e) { fileCallback = null; callback.onReceiveValue(null); return false; }
-                return true;
+                try {
+                    startActivityForResult(params.createIntent(), REQUEST_FILE);
+                    return true;
+                } catch (Exception e) {
+                    fileCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
             }
         });
-        if (state == null) webView.loadUrl(HOME); else webView.restoreState(state);
-    }
 
-    private void requestMediaPermissions() {
-        java.util.ArrayList<String> missing = new java.util.ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.CAMERA);
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.RECORD_AUDIO);
-        if (missing.isEmpty()) grantWebPermissions();
-        else requestPermissions(missing.toArray(new String[0]), REQUEST_MEDIA);
-    }
-
-    private void grantWebPermissions() {
-        if (pendingPermission == null) return;
-        java.util.ArrayList<String> allowed = new java.util.ArrayList<>();
-        for (String resource : pendingPermission.getResources()) {
-            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource) && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) allowed.add(resource);
-            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) allowed.add(resource);
+        if (state == null) {
+            webView.loadUrl(HOME);
+        } else {
+            webView.restoreState(state);
         }
-        if (!allowed.isEmpty()) pendingPermission.grant(allowed.toArray(new String[0]));
-        else pendingPermission.deny();
+    }
+
+    private void handleWebPermissionRequest(PermissionRequest request) {
+        Uri origin = request.getOrigin();
+        if (origin == null || !"https".equalsIgnoreCase(origin.getScheme())
+                || !CHATSPACE_HOST.equalsIgnoreCase(origin.getHost())) {
+            request.deny();
+            return;
+        }
+
+        // Do not replace an active permission request with a newer one.
+        if (pendingPermission != null) {
+            request.deny();
+            return;
+        }
+
+        pendingPermission = request;
+        pendingAndroidPermissions.clear();
+
+        for (String resource : request.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                addIfMissing(Manifest.permission.RECORD_AUDIO);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
+                    && checkSelfPermission(Manifest.permission.CAMERA)
+                    != PackageManager.PERMISSION_GRANTED) {
+                addIfMissing(Manifest.permission.CAMERA);
+            }
+        }
+
+        if (pendingAndroidPermissions.isEmpty()) {
+            grantAllowedWebResources();
+        } else {
+            requestPermissions(pendingAndroidPermissions.toArray(new String[0]), REQUEST_MEDIA);
+        }
+    }
+
+    private void addIfMissing(String permission) {
+        if (!pendingAndroidPermissions.contains(permission)) {
+            pendingAndroidPermissions.add(permission);
+        }
+    }
+
+    private void grantAllowedWebResources() {
+        PermissionRequest request = pendingPermission;
         pendingPermission = null;
+        pendingAndroidPermissions.clear();
+        if (request == null) return;
+
+        ArrayList<String> allowed = new ArrayList<>();
+        for (String resource : request.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                allowed.add(resource);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
+                    && checkSelfPermission(Manifest.permission.CAMERA)
+                    == PackageManager.PERMISSION_GRANTED) {
+                allowed.add(resource);
+            }
+        }
+
+        try {
+            if (allowed.isEmpty()) request.deny();
+            else request.grant(allowed.toArray(new String[0]));
+        } catch (IllegalStateException ignored) {
+            // The page may have navigated or the WebView may have cancelled the request.
+        }
     }
 
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == REQUEST_MEDIA) grantWebPermissions();
+        if (requestCode == REQUEST_MEDIA) {
+            grantAllowedWebResources();
+        }
     }
 
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_FILE && fileCallback != null) {
             Uri[] result = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
@@ -95,9 +184,44 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed();
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) webView.onResume();
     }
-    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); if (webView != null) webView.saveState(out); }
-    @Override protected void onDestroy() { if (webView != null) { webView.destroy(); webView = null; } super.onDestroy(); }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) webView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (webView != null) webView.saveState(out);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (pendingPermission != null) {
+            try { pendingPermission.deny(); } catch (Exception ignored) {}
+            pendingPermission = null;
+        }
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(null);
+            fileCallback = null;
+        }
+        if (webView != null) {
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
+    }
 }
