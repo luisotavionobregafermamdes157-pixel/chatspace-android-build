@@ -4,8 +4,10 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -20,6 +22,7 @@ import java.util.List;
 public class MainActivity extends Activity {
     private static final int REQUEST_MEDIA = 41;
     private static final int REQUEST_FILE = 42;
+    private static final int REQUEST_SCREEN = 43;
     private static final String HOME = "https://chatspace-cij7.hatchable.site";
     private static final String CHATSPACE_HOST = "chatspace-cij7.hatchable.site";
 
@@ -27,6 +30,7 @@ public class MainActivity extends Activity {
     private PermissionRequest pendingPermission;
     private ValueCallback<Uri[]> fileCallback;
     private final List<String> pendingAndroidPermissions = new ArrayList<>();
+    private boolean screenRequestPending;
 
     @Override
     public void onCreate(Bundle state) {
@@ -36,6 +40,16 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         setContentView(webView);
+        webView.addJavascriptInterface(new ScreenCaptureBridge(), "ChatspaceAndroidScreen");
+        ScreenCaptureService.setFrameListener((base64, width, height) -> runOnUiThread(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript("window.ChatspaceNativeScreen&&window.ChatspaceNativeScreen.onFrame('"
+                    + base64 + "'," + width + "," + height + ")", null);
+        }));
+        ScreenCaptureService.setStoppedListener(() -> runOnUiThread(() -> {
+            if (webView != null) webView.evaluateJavascript(
+                    "window.ChatspaceNativeScreen&&window.ChatspaceNativeScreen.onStopped()", null);
+        }));
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -75,9 +89,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
-                if (fileCallback != null) {
-                    fileCallback.onReceiveValue(null);
-                }
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
                 try {
                     startActivityForResult(params.createIntent(), REQUEST_FILE);
@@ -90,10 +102,34 @@ public class MainActivity extends Activity {
             }
         });
 
-        if (state == null) {
-            webView.loadUrl(HOME);
-        } else {
-            webView.restoreState(state);
+        if (state == null) webView.loadUrl(HOME);
+        else webView.restoreState(state);
+    }
+
+    private boolean isChatspacePage() {
+        if (webView == null || webView.getUrl() == null) return false;
+        Uri uri = Uri.parse(webView.getUrl());
+        return "https".equalsIgnoreCase(uri.getScheme())
+                && CHATSPACE_HOST.equalsIgnoreCase(uri.getHost());
+    }
+
+    private final class ScreenCaptureBridge {
+        @JavascriptInterface
+        public void startScreenCapture() {
+            runOnUiThread(() -> {
+                if (!isChatspacePage() || screenRequestPending) return;
+                screenRequestPending = true;
+                MediaProjectionManager manager =
+                        (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+                startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_SCREEN);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopScreenCapture() {
+            runOnUiThread(() -> {
+                if (isChatspacePage()) stopService(new Intent(MainActivity.this, ScreenCaptureService.class));
+            });
         }
     }
 
@@ -104,39 +140,27 @@ public class MainActivity extends Activity {
             request.deny();
             return;
         }
-
-        // Do not replace an active permission request with a newer one.
         if (pendingPermission != null) {
             request.deny();
             return;
         }
-
         pendingPermission = request;
         pendingAndroidPermissions.clear();
-
         for (String resource : request.getResources()) {
             if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
-                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                    != PackageManager.PERMISSION_GRANTED) {
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 addIfMissing(Manifest.permission.RECORD_AUDIO);
             } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
-                    && checkSelfPermission(Manifest.permission.CAMERA)
-                    != PackageManager.PERMISSION_GRANTED) {
+                    && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 addIfMissing(Manifest.permission.CAMERA);
             }
         }
-
-        if (pendingAndroidPermissions.isEmpty()) {
-            grantAllowedWebResources();
-        } else {
-            requestPermissions(pendingAndroidPermissions.toArray(new String[0]), REQUEST_MEDIA);
-        }
+        if (pendingAndroidPermissions.isEmpty()) grantAllowedWebResources();
+        else requestPermissions(pendingAndroidPermissions.toArray(new String[0]), REQUEST_MEDIA);
     }
 
     private void addIfMissing(String permission) {
-        if (!pendingAndroidPermissions.contains(permission)) {
-            pendingAndroidPermissions.add(permission);
-        }
+        if (!pendingAndroidPermissions.contains(permission)) pendingAndroidPermissions.add(permission);
     }
 
     private void grantAllowedWebResources() {
@@ -144,34 +168,26 @@ public class MainActivity extends Activity {
         pendingPermission = null;
         pendingAndroidPermissions.clear();
         if (request == null) return;
-
         ArrayList<String> allowed = new ArrayList<>();
         for (String resource : request.getResources()) {
             if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
-                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                    == PackageManager.PERMISSION_GRANTED) {
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 allowed.add(resource);
             } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
-                    && checkSelfPermission(Manifest.permission.CAMERA)
-                    == PackageManager.PERMISSION_GRANTED) {
+                    && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 allowed.add(resource);
             }
         }
-
         try {
             if (allowed.isEmpty()) request.deny();
             else request.grant(allowed.toArray(new String[0]));
-        } catch (IllegalStateException ignored) {
-            // The page may have navigated or the WebView may have cancelled the request.
-        }
+        } catch (IllegalStateException ignored) { }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == REQUEST_MEDIA) {
-            grantAllowedWebResources();
-        }
+        if (requestCode == REQUEST_MEDIA) grantAllowedWebResources();
     }
 
     @Override
@@ -181,6 +197,17 @@ public class MainActivity extends Activity {
             Uri[] result = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
             fileCallback.onReceiveValue(result);
             fileCallback = null;
+        } else if (requestCode == REQUEST_SCREEN) {
+            screenRequestPending = false;
+            if (resultCode == RESULT_OK && data != null && isChatspacePage()) {
+                Intent service = new Intent(this, ScreenCaptureService.class);
+                service.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode);
+                service.putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data);
+                startForegroundService(service);
+            } else if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.ChatspaceNativeScreen&&window.ChatspaceNativeScreen.onError('A permissão de captura de tela foi cancelada.')", null);
+            }
         }
     }
 
@@ -211,13 +238,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (pendingPermission != null) {
-            try { pendingPermission.deny(); } catch (Exception ignored) {}
+            try { pendingPermission.deny(); } catch (Exception ignored) { }
             pendingPermission = null;
         }
         if (fileCallback != null) {
             fileCallback.onReceiveValue(null);
             fileCallback = null;
         }
+        ScreenCaptureService.setFrameListener(null);
+        ScreenCaptureService.setStoppedListener(null);
+        stopService(new Intent(this, ScreenCaptureService.class));
         if (webView != null) {
             webView.destroy();
             webView = null;
