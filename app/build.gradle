@@ -1,0 +1,14 @@
+plugins {
+    id 'com.android.application'
+}
+android {
+    namespace 'site.hatchable.chatspace'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'site.hatchable.chatspace'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1-test'
+    }
+}
