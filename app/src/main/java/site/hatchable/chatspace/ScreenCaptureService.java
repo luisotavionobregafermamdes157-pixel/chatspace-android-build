@@ -74,12 +74,12 @@ public class ScreenCaptureService extends Service {
             wm.getDefaultDisplay().getRealMetrics(metrics);
             int width = metrics.widthPixels;
             int height = metrics.heightPixels;
-            float scale = Math.min(1f, Math.min(1280f / width, 720f / height));
+            float scale = Math.min(1f, Math.min(960f / width, 540f / height));
             int outWidth = Math.max(2, ((int) (width * scale)) & ~1);
             int outHeight = Math.max(2, ((int) (height * scale)) & ~1);
-            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+            imageReader = ImageReader.newInstance(outWidth, outHeight, PixelFormat.RGBA_8888, 2);
             virtualDisplay = projection.createVirtualDisplay(
-                    "Chatspace screen", width, height, metrics.densityDpi,
+                    "Chatspace screen", outWidth, outHeight, metrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     imageReader.getSurface(), null, handler);
             imageReader.setOnImageAvailableListener(reader -> publishFrame(reader, outWidth, outHeight), handler);
@@ -96,7 +96,7 @@ public class ScreenCaptureService extends Service {
         Bitmap scaled = null;
         try {
             long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastFrameAt < 180) return;
+            if (now - lastFrameAt < 150) return;
             image = reader.acquireLatestImage();
             if (image == null) return;
             lastFrameAt = now;
@@ -108,9 +108,8 @@ public class ScreenCaptureService extends Service {
             padded = Bitmap.createBitmap(paddedWidth, image.getHeight(), Bitmap.Config.ARGB_8888);
             padded.copyPixelsFromBuffer(buffer);
             cropped = Bitmap.createBitmap(padded, 0, 0, image.getWidth(), image.getHeight());
-            scaled = Bitmap.createScaledBitmap(cropped, outWidth, outHeight, true);
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            scaled.compress(Bitmap.CompressFormat.JPEG, 55, bytes);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(96 * 1024);
+            cropped.compress(Bitmap.CompressFormat.JPEG, 48, bytes);
             String encoded = Base64.getEncoder().encodeToString(bytes.toByteArray());
             FrameListener listener = frameListener;
             if (listener != null) listener.onFrame(encoded, outWidth, outHeight);
@@ -118,7 +117,6 @@ public class ScreenCaptureService extends Service {
             // Drop a bad frame; the next frame can still be delivered.
         } finally {
             if (image != null) image.close();
-            if (scaled != null && scaled != cropped) scaled.recycle();
             if (cropped != null && cropped != padded) cropped.recycle();
             if (padded != null) padded.recycle();
         }
