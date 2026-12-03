@@ -41,6 +41,7 @@ public class ScreenCaptureService extends Service {
     private HandlerThread worker;
     private Handler handler;
     private long lastFrameAt;
+    private boolean captureStarted;
 
     public static void setFrameListener(FrameListener listener) { frameListener = listener; }
     public static void setStoppedListener(Runnable listener) { stoppedListener = listener; }
@@ -58,6 +59,7 @@ public class ScreenCaptureService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) { stopSelf(); return START_NOT_STICKY; }
         if ("STOP".equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (captureStarted) return START_NOT_STICKY;
         startAsForeground();
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
         Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
@@ -66,6 +68,7 @@ public class ScreenCaptureService extends Service {
                     (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             projection = manager.getMediaProjection(resultCode, resultData);
             if (projection == null) throw new IllegalStateException("MediaProjection indisponível");
+            captureStarted = true;
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() { stopSelf(); }
             }, handler);
@@ -74,7 +77,7 @@ public class ScreenCaptureService extends Service {
             wm.getDefaultDisplay().getRealMetrics(metrics);
             int width = metrics.widthPixels;
             int height = metrics.heightPixels;
-            float scale = Math.min(1f, Math.min(960f / width, 540f / height));
+            float scale = Math.min(1f, Math.min(640f / width, 360f / height));
             int outWidth = Math.max(2, ((int) (width * scale)) & ~1);
             int outHeight = Math.max(2, ((int) (height * scale)) & ~1);
             imageReader = ImageReader.newInstance(outWidth, outHeight, PixelFormat.RGBA_8888, 2);
@@ -93,12 +96,11 @@ public class ScreenCaptureService extends Service {
         Image image = null;
         Bitmap padded = null;
         Bitmap cropped = null;
-        Bitmap scaled = null;
         try {
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastFrameAt < 150) return;
             image = reader.acquireLatestImage();
             if (image == null) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastFrameAt < 250) return;
             lastFrameAt = now;
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buffer = plane.getBuffer();
@@ -109,7 +111,7 @@ public class ScreenCaptureService extends Service {
             padded.copyPixelsFromBuffer(buffer);
             cropped = Bitmap.createBitmap(padded, 0, 0, image.getWidth(), image.getHeight());
             ByteArrayOutputStream bytes = new ByteArrayOutputStream(96 * 1024);
-            cropped.compress(Bitmap.CompressFormat.JPEG, 48, bytes);
+            cropped.compress(Bitmap.CompressFormat.JPEG, 38, bytes);
             String encoded = Base64.getEncoder().encodeToString(bytes.toByteArray());
             FrameListener listener = frameListener;
             if (listener != null) listener.onFrame(encoded, outWidth, outHeight);
@@ -147,6 +149,7 @@ public class ScreenCaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        captureStarted = false;
         if (virtualDisplay != null) virtualDisplay.release();
         if (imageReader != null) imageReader.close();
         if (projection != null) {
