@@ -100,7 +100,7 @@ public class ScreenCaptureService extends Service {
             image = reader.acquireLatestImage();
             if (image == null) return;
             long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastFrameAt < 250) return;
+            if (now - lastFrameAt < 200) return;
             lastFrameAt = now;
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buffer = plane.getBuffer();
@@ -111,7 +111,7 @@ public class ScreenCaptureService extends Service {
             padded.copyPixelsFromBuffer(buffer);
             cropped = Bitmap.createBitmap(padded, 0, 0, image.getWidth(), image.getHeight());
             ByteArrayOutputStream bytes = new ByteArrayOutputStream(96 * 1024);
-            cropped.compress(Bitmap.CompressFormat.JPEG, 38, bytes);
+            cropped.compress(Bitmap.CompressFormat.JPEG, 40, bytes);
             String encoded = Base64.getEncoder().encodeToString(bytes.toByteArray());
             FrameListener listener = frameListener;
             if (listener != null) listener.onFrame(encoded, outWidth, outHeight);
